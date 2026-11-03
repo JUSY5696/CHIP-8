@@ -4,10 +4,12 @@ import random
 import array
 import os
 
+class Chip8Error(Exception) :
+    pass
+
 class CHIP_8() :
     def __init__(self) : 
         self.memory = [0x00]*4096 #memory(ram), each data representing 8-bit(1byte), total 4kilobytes
-        self.memMask = 0xFFF
         self.v = [0x00]*16 #register, 8-bit V0-VF
         self.pc = 0x200 #program counter, points at the current instruction in memory
         self.i = 0x0000 #index register(16-bit) ,points at locations in memory
@@ -39,7 +41,6 @@ class CHIP_8() :
         self.chip8_key = []
 
         self.delayTimer = 0x00 #decremented at a rate of 60hz
-        self.last_timer_update = time.perf_counter()
         self.soundTimer = 0x00
 
         #Compatibility Settings
@@ -48,11 +49,16 @@ class CHIP_8() :
         self.modernStore = True #The original CHIP-8 interpreter for the COSMAC VIP actually incremented the I register while it worked. Each time it stored or loaded one register, it incremented I. After the instruction was finished, I would end up being set to the new value I + X + 1.However, modern interpreters (starting with CHIP48 and SUPER-CHIP in the early 90s) used a temporary variable for indexing, so when the instruction was finished, I would still hold the same value as it did before.
         self.vfReset = False #Original CSMAC VIP behavior : reset VF to 0 after executing 8XY1, 8XY2, 8XY3
         self.Amiga = False #Fx1E overflow vf = 1
-        self.xoChip = False
         
         self.inst_per_sec = 700
         self.tpc = 1.0 / self.inst_per_sec
-        self.last_inst_update = time.perf_counter()
+        self.timer_period = 1.0 / 60
+
+        self.last_time = time.perf_counter()
+        self.inst_accum = 0.0
+        self.timer_accum = 0.0
+        self.max_dt = 0.1
+        self.draw_flag = True
         
         #display settings
         self.scale = 16
@@ -73,10 +79,9 @@ class CHIP_8() :
         n_samples = int(sample_rate * duration)
         buf = [127 if (i // 50) % 2 == 0 else -127 for i in range(n_samples)]
         sample_data = array.array('b', buf)
-
         self.beep_sound = pygame.mixer.Sound(sample_data)
-
         self.beep_sound.set_volume(0.2)
+        self.beeping = False
 
         self.screen = pygame.display.set_mode((self.width, self.height))
         pygame.display.set_caption("CHIP-8 Emulator")
@@ -85,23 +90,33 @@ class CHIP_8() :
             self.memory[i] = self.font[i]
     
     def update_timers(self) :
-        curr_time = time.perf_counter()
-        
-        if curr_time - self.last_inst_update >= self.tpc :
-            self.run()
-            self.last_inst_update = time.perf_counter()
-        
-        if curr_time - self.last_timer_update >= (1/60) :
-            self.disp()
-            if self.delayTimer > 0x00 :
-                self.delayTimer -= 0x01
+        now = time.perf_counter()
+        dt = min(now - self.last_time, self.max_dt)
+        self.last_time = now
 
-            if self.soundTimer > 0x00 :
-                self.soundTimer -= 0x01
-            else :
-                self.beep_sound.stop()
-            
-            self.last_timer_update = time.perf_counter() 
+        self.inst_accum += dt
+        while self.inst_accum >= self.tpc :
+            self.run()
+            self.inst_accum -= self.tpc
+
+        self.timer_accum += dt
+        ticked = False
+        while self.timer_accum >= self.timer_period : 
+            if self.delayTimer > 0 :
+                self.delayTimer -= 1
+
+            if self.soundTimer > 0 :
+                self.soundTimer -= 1
+                if self.soundTimer == 0 and self.beeping :
+                    self.beep_sound.stop()
+                    self.beeping = False
+
+            self.timer_accum -= self.timer_period
+            ticked = True
+
+        if ticked and self.draw_flag :
+            self.disp()
+            self.draw_flag = False
     
     def interpret_key(self) :
         for event in pygame.event.get() :
@@ -111,8 +126,9 @@ class CHIP_8() :
                 bruh = self.keyDict.get(event.key)
                 if bruh is not None :
                     if event.type == pygame.KEYDOWN :
-                        self.chip8_key.append(bruh)
-                    else :
+                        if bruh not in self.chip8_key :
+                            self.chip8_key.append(bruh)
+                    elif bruh in self.chip8_key :
                         self.chip8_key.remove(bruh)
 
     def disp(self) :
@@ -125,14 +141,10 @@ class CHIP_8() :
                 pygame.draw.rect(self.screen, self.dispColor, (x, y, self.scale, self.scale))
         
         pygame.display.flip()
-    
-    def limit_stack(self) :
-        if len(self.stack) > self.stackLimit :
-            raise Exception("Stack Overflow!")
 
     def fetch(self) :
-        h_byte = self.memory[(self.pc)&self.memMask]
-        l_byte = self.memory[(self.pc + 1)&self.memMask]
+        h_byte = self.memory[(self.pc)]
+        l_byte = self.memory[(self.pc + 1)]
 
         self.opcode = h_byte << 8 | l_byte
 
@@ -151,13 +163,17 @@ class CHIP_8() :
                 match nn :
                     case 0xE0 :
                         self.display = [0]*(32*64)
+                        self.draw_flag = True
                     case 0xEE :
+                        if not self.stack :
+                            raise Chip8Error("Stack Underflow!")
                         self.pc = self.stack.pop()
             case 0x1 :
                 self.pc = nnn
             case 0x2 :
+                if len(self.stack) >= self.stackLimit :
+                    raise Chip8Error("Stack Overflow!")
                 self.stack.append(self.pc)
-                self.limit_stack()
                 self.pc = nnn
             case 0x3 :
                 if self.v[x] == nn :
@@ -186,9 +202,9 @@ class CHIP_8() :
                         self.v[x] = self.v[x] ^ self.v[y]
                         self.v[0x0F] = 0 if self.vfReset else self.v[0x0F]
                     case 0x4 : 
-                        sum = self.v[x] + self.v[y]
-                        self.v[x] = sum & 0xFF
-                        self.v[0x0F] = 1 if sum > 255 else 0
+                        total = self.v[x] + self.v[y]
+                        self.v[x] = total & 0xFF
+                        self.v[0x0F] = 1 if total > 255 else 0
                     case 0x5 :
                         sub = self.v[x] - self.v[y]
                         flag = 1 if sub >= 0 else 0
@@ -228,7 +244,7 @@ class CHIP_8() :
                 y_start = self.v[y] % 32
                 self.v[0xF] = 0
                 for row in range(n) :
-                    sprite_byte = self.memory[(self.i + row)&self.memMask]
+                    sprite_byte = self.memory[(self.i + row)]
                     curr_y = y_start + row
                     if curr_y >= 32 :
                         break
@@ -243,6 +259,7 @@ class CHIP_8() :
                                 self.display[disp_index] = 0
                             else :
                                 self.display[disp_index] = 1
+                self.draw_flag = True
             case 0xE : 
                 match nn :
                     case 0x9E :
@@ -259,80 +276,88 @@ class CHIP_8() :
                     case 0x15 :
                         self.delayTimer = self.v[x]
                     case 0x18 :
-                        if self.soundTimer == 0 and self.v[x] > 0 :
-                            self.beep_sound.stop()
-                            self.beep_sound.play(-1)
                         self.soundTimer = self.v[x]
+                        if self.soundTimer > 0 and not self.beeping :
+                            self.beep_sound.play(-1)
+                            self.beeping = True
+                        elif self.soundTimer == 0 and self.beeping :
+                            self.beep_sound.stop()
+                            self.beeping = False
                     case 0x1E :
-                        sum = self.i + self.v[x]
+                        total = self.i + self.v[x]
                         if self.Amiga :
-                            self.v[0x0F] = 1 if sum > 0x0FFF else 0
-                        self.i = sum & 0xFFFF
+                            self.v[0x0F] = 1 if total > 0x0FFF else 0
+                        self.i = total & 0xFFFF
                     case 0x0A :
                         if self.chip8_key :
                             self.v[x] = self.chip8_key[0]
-                            
                         else :
                             self.pc -= 2
                     case 0x29 :
                         self.i = (self.v[x] & 0x0F)*5
                     case 0x33 :
-                        self.memory[(self.i)&self.memMask] = self.v[x] // 100
-                        self.memory[(self.i + 1)&self.memMask] = (self.v[x] //10) % 10
-                        self.memory[(self.i + 2)&self.memMask] = self.v[x] % 10
+                        self.memory[(self.i)] = self.v[x] // 100
+                        self.memory[(self.i + 1)] = (self.v[x] //10) % 10
+                        self.memory[(self.i + 2)] = self.v[x] % 10
                     case 0x55 :
                         for i in range(x + 1) :
-                            self.memory[(self.i + i)&self.memMask] = self.v[i]
+                            self.memory[(self.i + i)] = self.v[i]
                         if not self.modernStore :
                             self.i += x + 1
                     case 0x65 :
                         for i in range(x + 1) :
-                            self.v[i] = self.memory[(self.i + i)&self.memMask]
+                            self.v[i] = self.memory[(self.i + i)]
                         if not self.modernStore :
                             self.i += x + 1
 
     def run(self) :
-        self.fetch()
-        self.decute()
+        try :
+            self.fetch()
+            self.decute()
+        except IndexError : 
+            raise Chip8Error(
+                f"Invalid Memory Access! "
+                f"PC=0x{self.pc:03X}, opcode=0x{self.opcode:04X}, I=0x{self.i:04X}"
+            ) from None
 
     def load(self, filename) :
-        try :
-            with open(filename, "rb") as rom : #with : used for resource management, no matter what happens, close file automatically when done
-                buff = rom.read()
-                if len(buff) > (4096-512) :
-                    raise Exception("ROM is too large!")
-                for i in range(len(buff)) :
-                    self.memory[0x200 + i] = buff[i]
-                print("ROM load done!")
-        except FileNotFoundError :
-            print(f"{filename} File not found.")
+        with open(filename, "rb") as rom :
+            buff = rom.read()
+
+        if len(buff) > len(self.memory) - 0x200 :
+            raise ValueError(f"ROM is too large! ({len(buff)} bytes)")
+
+        self.memory[0x200:0x200 + len(buff)] = buff
+        print("ROM load done!")
 
 def select_rom() :
-    f_dir = str(input("Paste your .ch8 rom directory here (Defaults to default directory if not specified): ")).strip("'")
+    f_dir = input("Paste your .ch8 rom directory here (Defaults to default directory if not specified): ")
+    f_dir = os.path.expanduser(f_dir.strip().strip("'\""))
+
     if not f_dir :
         print("No directory specified. Returning to default directory.")
-        files = [f for f in os.listdir('CH8Binaries') if f.endswith('.ch8')]
-    else :
+        f_dir = 'CH8Binaries'
+
+    try :
         files = [f for f in os.listdir(f_dir) if f.endswith('.ch8')]
+    except OSError as e :
+        print(f"Cannot open directory '{f_dir}': {e}")
+        return None
 
     if not files :
         print("No .ch8 files found in the directory!")
         return None
-    
+
     print("\n--- CHIP-8 ROM Selector ---")
     for i, filename in enumerate(files) :
         print(f"[{i}] {filename}")
-    
+
     while True :
         try :
             choice = int(input("\nSelect a ROM number to load : "))
             if 0 <= choice < len(files) :
-                if not f_dir :
-                    return os.path.join('CH8Binaries', files[choice])
-                else :
-                    return os.path.join(f_dir, files[choice])
-            else :
-                print("Invalid selection. Try again.")
+                return os.path.join(f_dir, files[choice])
+            print("Invalid selection. Try again.")
         except ValueError :
             print("Please enter a valid number.")
 
@@ -340,8 +365,15 @@ selected_file = select_rom()
 
 if selected_file :
     CPU = CHIP_8()
-    CPU.load(selected_file)
-    while CPU.running :
-        CPU.interpret_key()
-        CPU.update_timers()
-        CPU.clock.tick(1000)
+    try : 
+        CPU.load(selected_file)
+        while CPU.running :
+            CPU.interpret_key()
+            CPU.update_timers()
+            CPU.clock.tick(1000)
+    except (OSError, ValueError) as e :
+        print(f"ROM load failed : {e}")
+    except Chip8Error as e :
+        print(f"Emulation error : {e}")
+    finally :
+        pygame.quit()
