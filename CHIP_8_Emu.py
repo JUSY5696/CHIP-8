@@ -7,12 +7,14 @@ import os
 class CHIP_8() :
     def __init__(self) : 
         self.memory = [0x00]*4096 #memory(ram), each data representing 8-bit(1byte), total 4kilobytes
+        self.memMask = 0xFFF
         self.v = [0x00]*16 #register, 8-bit V0-VF
         self.pc = 0x200 #program counter, points at the current instruction in memory
         self.i = 0x0000 #index register(16-bit) ,points at locations in memory
         self.stack = []#pop, append #16-bit addresses, used to call subroutines/functions and return from them
         self.display = [0] * (64*32)
         self.stackLimit = 16
+        self.opcode = 0x0000
 
         self.font = [0xF0, 0x90, 0x90, 0x90, 0xF0,
                      0x20, 0x60, 0x20, 0x20, 0x70,
@@ -34,16 +36,19 @@ class CHIP_8() :
                         pygame.K_q: 0x4, pygame.K_w: 0x5, pygame.K_e: 0x6, pygame.K_r: 0xD,
                         pygame.K_a: 0x7, pygame.K_s: 0x8, pygame.K_d: 0x9, pygame.K_f: 0xE,
                         pygame.K_z: 0xA, pygame.K_x: 0x0, pygame.K_c: 0xB, pygame.K_v: 0xF}
-        self.chip8_key = set()
+        self.chip8_key = []
 
         self.delayTimer = 0x00 #decremented at a rate of 60hz
         self.last_timer_update = time.perf_counter()
         self.soundTimer = 0x00
 
+        #Compatibility Settings
         self.shiftMode = False #Set VX to the value of VY
         self.jumpMode = False #BNNN: It will jump to the address XNN, plus the value in the register VX. So the instruction B220 will jump to address 220 plus the value in the register V2
         self.modernStore = True #The original CHIP-8 interpreter for the COSMAC VIP actually incremented the I register while it worked. Each time it stored or loaded one register, it incremented I. After the instruction was finished, I would end up being set to the new value I + X + 1.However, modern interpreters (starting with CHIP48 and SUPER-CHIP in the early 90s) used a temporary variable for indexing, so when the instruction was finished, I would still hold the same value as it did before.
-        self.superChipMode = False
+        self.vfReset = False #Original CSMAC VIP behavior : reset VF to 0 after executing 8XY1, 8XY2, 8XY3
+        self.Amiga = False #Fx1E overflow vf = 1
+        self.xoChip = False
         
         self.inst_per_sec = 700
         self.tpc = 1.0 / self.inst_per_sec
@@ -106,9 +111,9 @@ class CHIP_8() :
                 bruh = self.keyDict.get(event.key)
                 if bruh is not None :
                     if event.type == pygame.KEYDOWN :
-                        self.chip8_key.add(bruh)
+                        self.chip8_key.append(bruh)
                     else :
-                        self.chip8_key.discard(bruh)
+                        self.chip8_key.remove(bruh)
 
     def disp(self) :
         self.screen.fill((0,0,0))
@@ -123,11 +128,11 @@ class CHIP_8() :
     
     def limit_stack(self) :
         if len(self.stack) > self.stackLimit :
-            raise Exception("Stack Overflowed!")
+            raise Exception("Stack Overflow!")
 
     def fetch(self) :
-        h_byte = self.memory[self.pc]
-        l_byte = self.memory[self.pc + 1]
+        h_byte = self.memory[(self.pc)&self.memMask]
+        l_byte = self.memory[(self.pc + 1)&self.memMask]
 
         self.opcode = h_byte << 8 | l_byte
 
@@ -173,10 +178,13 @@ class CHIP_8() :
                         self.v[x] = self.v[y]
                     case 0x1 :
                         self.v[x] = self.v[x] | self.v[y]
+                        self.v[0x0F] = 0 if self.vfReset else self.v[0x0F]
                     case 0x2 :
                         self.v[x] = self.v[x] & self.v[y]
+                        self.v[0x0F] = 0 if self.vfReset else self.v[0x0F]
                     case 0x3 :
                         self.v[x] = self.v[x] ^ self.v[y]
+                        self.v[0x0F] = 0 if self.vfReset else self.v[0x0F]
                     case 0x4 : 
                         sum = self.v[x] + self.v[y]
                         self.v[x] = sum & 0xFF
@@ -220,7 +228,7 @@ class CHIP_8() :
                 y_start = self.v[y] % 32
                 self.v[0xF] = 0
                 for row in range(n) :
-                    sprite_byte = self.memory[self.i + row]
+                    sprite_byte = self.memory[(self.i + row)&self.memMask]
                     curr_y = y_start + row
                     if curr_y >= 32 :
                         break
@@ -257,31 +265,29 @@ class CHIP_8() :
                         self.soundTimer = self.v[x]
                     case 0x1E :
                         sum = self.i + self.v[x]
-                        if sum > 0x0FFF :
-                            self.v[0x0F] = 1
-                        else :
-                            self.v[0x0F] = 0
+                        if self.Amiga :
+                            self.v[0x0F] = 1 if sum > 0x0FFF else 0
                         self.i = sum & 0xFFFF
                     case 0x0A :
                         if self.chip8_key :
-                            self.v[x] = list(self.chip8_key)[0]
+                            self.v[x] = self.chip8_key[0]
                             
                         else :
                             self.pc -= 2
                     case 0x29 :
                         self.i = (self.v[x] & 0x0F)*5
                     case 0x33 :
-                        self.memory[self.i] = self.v[x] // 100
-                        self.memory[self.i + 1] = (self.v[x] //10) % 10
-                        self.memory[self.i + 2] = self.v[x] % 10
+                        self.memory[(self.i)&self.memMask] = self.v[x] // 100
+                        self.memory[(self.i + 1)&self.memMask] = (self.v[x] //10) % 10
+                        self.memory[(self.i + 2)&self.memMask] = self.v[x] % 10
                     case 0x55 :
                         for i in range(x + 1) :
-                            self.memory[self.i + i] = self.v[i]
+                            self.memory[(self.i + i)&self.memMask] = self.v[i]
                         if not self.modernStore :
                             self.i += x + 1
                     case 0x65 :
                         for i in range(x + 1) :
-                            self.v[i] = self.memory[self.i + i]
+                            self.v[i] = self.memory[(self.i + i)&self.memMask]
                         if not self.modernStore :
                             self.i += x + 1
 
@@ -302,7 +308,7 @@ class CHIP_8() :
             print(f"{filename} File not found.")
 
 def select_rom() :
-    f_dir = str(input("Paste your .ch8 rom directory here : ")).strip("'")
+    f_dir = str(input("Paste your .ch8 rom directory here (Defaults to default directory if not specified): ")).strip("'")
     if not f_dir :
         print("No directory specified. Returning to default directory.")
         files = [f for f in os.listdir('CH8Binaries') if f.endswith('.ch8')]
