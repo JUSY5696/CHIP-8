@@ -179,12 +179,8 @@ class CHIP_8() :
                         self.v[x] = self.v[x] ^ self.v[y]
                     case 0x4 : 
                         sum = self.v[x] + self.v[y]
-                        if sum > 255 :
-                            self.v[x] = sum & 0xFF
-                            self.v[0x0F] = 1
-                        else : 
-                            self.v[x] = sum & 0xFF
-                            self.v[0x0F] = 0
+                        self.v[x] = sum & 0xFF
+                        self.v[0x0F] = 1 if sum > 255 else 0
                     case 0x5 :
                         sub = self.v[x] - self.v[y]
                         flag = 1 if sub >= 0 else 0
@@ -193,8 +189,9 @@ class CHIP_8() :
                     case 0x6 :
                         if self.shiftMode :
                             self.v[x] = self.v[y]
-                        self.v[0x0F] = self.v[x] & 0x01
+                        flag = self.v[x] & 0x01
                         self.v[x] >>= 1
+                        self.v[0x0F] = flag
                     case 0x7 :
                         sub = self.v[y] - self.v[x]
                         flag = 1 if sub >= 0 else 0
@@ -203,8 +200,9 @@ class CHIP_8() :
                     case 0xE :
                         if self.shiftMode :
                             self.v[x] = self.v[y]
-                        self.v[0x0F] = (self.v[x] >> 7) & 0x01
+                        flag = (self.v[x] >> 7) & 0x01
                         self.v[x] = (self.v[x] << 1) & 0xFF
+                        self.v[0x0F] = flag
             case 0x9 :
                 if self.v[x] != self.v[y] :
                     self.pc += 2
