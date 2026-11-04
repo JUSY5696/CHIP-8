@@ -17,6 +17,7 @@ class CHIP_8() :
         self.display = [0] * (64*32)
         self.stackLimit = 16
         self.opcode = 0x0000
+        self.last_trace = None
 
         self.font = [0xF0, 0x90, 0x90, 0x90, 0xF0,
                      0x20, 0x60, 0x20, 0x20, 0x70,
@@ -67,7 +68,7 @@ class CHIP_8() :
         self.dispColor = (51, 255, 51) #51, 255, 51 - Green, #255, 204, 0 - Light Amber, 255, 176, 0 - Dark Amber, 254, 93, 0 - Reddish Amber
 
         self.running = True
-        
+    
         pygame.init()
 
         pygame.mixer.init(size=-8)
@@ -311,24 +312,92 @@ class CHIP_8() :
                             self.i += x + 1
 
     def run(self) :
-        try :
+        pc_before = self.pc
+        v_before = self.v.copy()
+        i_before = self.i
+        stack_before = self.stack.copy()
+        memory_before = self.memory.copy()
+        delay_before = self.delayTimer
+        sound_before = self.soundTimer
+
+        try:
             self.fetch()
+            current_opcode = self.opcode
             self.decute()
-        except IndexError : 
+
+        except IndexError:
             raise Chip8Error(
                 f"Invalid Memory Access! "
-                f"PC=0x{self.pc:03X}, opcode=0x{self.opcode:04X}, I=0x{self.i:04X}"
+                f"PC=0x{self.pc:03X}, "
+                f"opcode=0x{self.opcode:04X}, "
+                f"I=0x{self.i:04X}"
             ) from None
+
+        register_changes = {}
+
+        for index in range(16):
+            if v_before[index] != self.v[index]:
+                register_changes[f"V{index:X}"] = {
+                    "before": v_before[index],
+                    "after": self.v[index]
+                }
+
+        memory_changes = []
+
+        for address in range(4096):
+            if memory_before[address] != self.memory[address]:
+                memory_changes.append({
+                    "address": address,
+                    "before": memory_before[address],
+                    "after": self.memory[address]
+                })
+
+        self.last_trace = {
+            "pc_before": pc_before,
+            "opcode": current_opcode,
+            "pc_after": self.pc,
+            "i_before": i_before,
+            "i_after": self.i,
+            "register_changes": register_changes,
+            "stack_before": stack_before,
+            "stack_after": self.stack.copy(),
+            "memory_changes": memory_changes,
+            "delay_before": delay_before,
+            "delay_after": self.delayTimer,
+            "sound_before": sound_before,
+            "sound_after": self.soundTimer
+        }
+        return self.last_trace
+
+    def step(self) :
+        return self.run()
+
+    def load_bytes(self, data) :
+        data = bytes(data)
+        max_size = len(self.memory) - 0x200
+        if len(data) > max_size :
+            raise ValueError(f"ROM is too large! ({len(data)} bytes)")
+
+        self.memory[0x200:] = [0x00] * max_size #reset ram
+        self.memory[0x200:0x200 + len(data)] = data #load rom to ram
+
+        self.v[0x00] * 16 #initialize cpu
+        self.pc = 0x200
+        self.i = 0x0000
+        self.opcode = 0x0000
+        self.stack.clear()
+        self.display = [0] * (64 * 32)
+        self.delayTimer = 0
+        self.soundTimer = 0
+        self.chip8_key.clear()
+        self.draw_flag = True
+
+        print("ROM loaded from bytes!")
 
     def load(self, filename) :
         with open(filename, "rb") as rom :
             buff = rom.read()
-
-        if len(buff) > len(self.memory) - 0x200 :
-            raise ValueError(f"ROM is too large! ({len(buff)} bytes)")
-
-        self.memory[0x200:0x200 + len(buff)] = buff
-        print("ROM load done!")
+        self.load_bytes(buff)
 
 def select_rom() :
     f_dir = input("Paste your .ch8 rom directory here (Defaults to default directory if not specified): ")
@@ -361,11 +430,14 @@ def select_rom() :
         except ValueError :
             print("Please enter a valid number.")
 
-selected_file = select_rom()
+def main() :
+    selected_file = select_rom()
 
-if selected_file :
+    if not selected_file :
+        return
+
     CPU = CHIP_8()
-    try : 
+    try :
         CPU.load(selected_file)
         while CPU.running :
             CPU.interpret_key()
@@ -377,3 +449,6 @@ if selected_file :
         print(f"Emulation error : {e}")
     finally :
         pygame.quit()
+
+if __name__ == "__main__" :
+    main()
