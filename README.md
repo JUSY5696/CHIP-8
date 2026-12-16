@@ -18,12 +18,12 @@ cd CHIP-8
 ```
 3. Run the program  
 ```console
-python3 CHIP_8_Emu.py
+python3 chip8_core.py
 ```
 ### Creating the ROM
 1. Inside the repo, open ch8Creator.py
 2. Fill in the binarray.
 3. Save, and run ch8Creator.py  
 ```console
-python3 ch8Creator.py
+python3 rom_builder.py
 ```
